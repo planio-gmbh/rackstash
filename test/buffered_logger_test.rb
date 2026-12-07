@@ -166,7 +166,8 @@ describe Rackstash::BufferedLogger do
       json["@fields"]["error"].must_equal "SomethingWrongError"
       json["@fields"]["error_message"].must_equal "Something is wrong"
       json["@fields"]["error_backtrace"].must_match(/\A#{__FILE__}:\d+/)
-      json["@fields"]["error_backtrace"].must_match(/^#{File.expand_path("../../lib/rackstash/buffered_logger.rb", __FILE__)}:\d+:in `with_buffer'$/)
+      # Ruby 3.4 quotes 'Class#method' where older Rubies wrote `method'
+      json["@fields"]["error_backtrace"].must_match(/^#{File.expand_path("../../lib/rackstash/buffered_logger.rb", __FILE__)}:\d+:in [`'](Rackstash::BufferedLogger#)?with_buffer'$/)
     end
 
     it "doesn't log anything when using do_not_log!" do
