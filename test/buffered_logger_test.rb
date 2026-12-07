@@ -149,6 +149,40 @@ describe Rackstash::BufferedLogger do
       json["@message"].must_equal "   [INFO] Hello"
     end
 
+    # Web servers like unicorn pass the request path and headers as binary
+    # strings, which json 3 refuses to serialize.
+    it "logs binary strings in fields and tags as UTF-8" do
+      proc do
+        subject.with_buffer do
+          subject.fields[:path] = "/abc\xE2\x80\x99".b
+          subject.tags << "M\xC3\xBCller".b
+          subject.info("Hello")
+        end
+      end.must_be_silent
+
+      json["@fields"]["path"].must_equal "/abc’"
+      json["@tags"].must_include "Müller"
+    end
+
+    it "replaces invalid bytes in fields" do
+      subject.with_buffer do
+        subject.fields[:user_agent] = "Agent\xFF".b
+        subject.info("Hello")
+      end
+
+      json["@fields"]["user_agent"].must_equal "Agent�"
+    end
+
+    it "does not keep the buffer when writing the log line fails" do
+      base_logger.define_singleton_method(:info) { |*| raise IOError, "disk full" }
+
+      proc do
+        subject.with_buffer { subject.info("Hello") }
+      end.must_raise(IOError)
+
+      subject.buffering?.must_equal false
+    end
+
     it "captures exceptions" do
       exception = Class.new(StandardError) do
         def self.name
