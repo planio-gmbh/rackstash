@@ -271,24 +271,33 @@ module Rackstash
       end.join("\n")
     end
 
-    # Returns the value with all strings in it, also inside hashes and arrays,
-    # as valid UTF-8, which JSON requires. Binary strings, e.g. the request
-    # path and headers as the web server passes them, are read as UTF-8.
-    # Invalid bytes are replaced.
-    def utf8(value)
-      case value
-      when String
-        string = if value.encoding == Encoding::BINARY
-          value.dup.force_encoding(Encoding::UTF_8)
+    if ''.respond_to?(:encoding)
+      # Returns the value with all strings in it, also inside hashes and arrays,
+      # as valid UTF-8, which JSON requires. Binary strings, e.g. the request
+      # path and headers as the web server passes them, are read as UTF-8.
+      # Invalid bytes are replaced.
+      def utf8(value)
+        case value
+        when String
+          string = if value.encoding == Encoding::BINARY
+            value.dup.force_encoding(Encoding::UTF_8)
+          else
+            value.encode(Encoding::UTF_8, :invalid => :replace, :undef => :replace)
+          end
+          return string if string.valid_encoding?
+          # replaces the invalid bytes like String#scrub, which needs Ruby 2.1
+          string.encode(Encoding::UTF_16BE, :invalid => :replace, :undef => :replace).encode(Encoding::UTF_8)
+        when Hash
+          value.inject(value.class.new) { |hash, (key, item)| hash[key] = utf8(item); hash }
+        when Array
+          value.map { |item| utf8(item) }
         else
-          value.encode(Encoding::UTF_8, :invalid => :replace, :undef => :replace)
+          value
         end
-        string.valid_encoding? ? string : string.scrub
-      when Hash
-        value.each_with_object(value.class.new) { |(key, item), hash| hash[key] = utf8(item) }
-      when Array
-        value.map { |item| utf8(item) }
-      else
+      end
+    else
+      # Strings in Ruby 1.8 carry no encoding; they are logged as they are.
+      def utf8(value)
         value
       end
     end

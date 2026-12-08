@@ -152,29 +152,35 @@ describe Rackstash::BufferedLogger do
     # Web servers like unicorn pass the request path and headers as binary
     # strings, which json 3 refuses to serialize.
     it "logs binary strings in fields and tags as UTF-8" do
+      skip "strings have no encoding in Ruby 1.8" unless ''.respond_to?(:encoding)
+
       proc do
         subject.with_buffer do
-          subject.fields[:path] = "/abc\xE2\x80\x99".b
-          subject.tags << "M\xC3\xBCller".b
+          subject.fields[:path] = "/abc\xE2\x80\x99".dup.force_encoding('BINARY')
+          subject.tags << "M\xC3\xBCller".dup.force_encoding('BINARY')
           subject.info("Hello")
         end
       end.must_be_silent
 
-      json["@fields"]["path"].must_equal "/abc’"
-      json["@tags"].must_include "Müller"
+      json["@fields"]["path"].must_equal "/abc\u2019"
+      json["@tags"].must_include "M\u00FCller"
     end
 
     it "replaces invalid bytes in fields" do
+      skip "strings have no encoding in Ruby 1.8" unless ''.respond_to?(:encoding)
+
       subject.with_buffer do
-        subject.fields[:user_agent] = "Agent\xFF".b
+        subject.fields[:user_agent] = "Agent\xFF".dup.force_encoding('BINARY')
         subject.info("Hello")
       end
 
-      json["@fields"]["user_agent"].must_equal "Agent�"
+      json["@fields"]["user_agent"].must_equal "Agent\uFFFD"
     end
 
     it "does not keep the buffer when writing the log line fails" do
-      base_logger.define_singleton_method(:info) { |*| raise IOError, "disk full" }
+      def base_logger.info(*args)
+        raise IOError, "disk full"
+      end
 
       proc do
         subject.with_buffer { subject.info("Hello") }
