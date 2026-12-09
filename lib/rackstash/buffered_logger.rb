@@ -152,7 +152,9 @@ module Rackstash
         end
         logger.flush if logger.respond_to?(:flush)
       end
-
+    ensure
+      # a buffer that failed to be written must not stay around for the
+      # following requests of this thread
       pop_buffer
     end
 
@@ -269,12 +271,43 @@ module Rackstash
       end.join("\n")
     end
 
+    if ''.respond_to?(:encoding)
+      # Returns the value with all strings in it, also inside hashes and arrays,
+      # as valid UTF-8, which JSON requires. Binary strings, e.g. the request
+      # path and headers as the web server passes them, are read as UTF-8.
+      # Invalid bytes are replaced.
+      def utf8(value)
+        case value
+        when String
+          string = if value.encoding == Encoding::BINARY
+            value.dup.force_encoding(Encoding::UTF_8)
+          else
+            value.encode(Encoding::UTF_8, :invalid => :replace, :undef => :replace)
+          end
+          return string if string.valid_encoding?
+          # replaces the invalid bytes like String#scrub, which needs Ruby 2.1
+          string.encode(Encoding::UTF_16BE, :invalid => :replace, :undef => :replace).encode(Encoding::UTF_8)
+        when Hash
+          value.inject(value.class.new) { |hash, (key, item)| hash[key] = utf8(item); hash }
+        when Array
+          value.map { |item| utf8(item) }
+        else
+          value
+        end
+      end
+    else
+      # Strings in Ruby 1.8 carry no encoding; they are logged as they are.
+      def utf8(value)
+        value
+      end
+    end
+
     def logstash_event(logs=[], fields=default_fields, tags=[])
       rackstash_fields = Rackstash.respond_to?(:fields) ? Rackstash.fields : {}
-      fields = rackstash_fields.merge(fields)
+      fields = utf8(rackstash_fields.merge(fields))
 
       rackstash_tags = Rackstash.respond_to?(:tags) ? Rackstash.tags : []
-      tags = rackstash_tags | tags.map(&:to_s)
+      tags = utf8(rackstash_tags | tags.map(&:to_s))
 
       event = LogStash::Event.new(
         "@message" => normalized_message(logs),
