@@ -28,6 +28,9 @@ if RUBY_VERSION < "2"
   end
 elsif RUBY_VERSION < "2.2.2"
   gem "activesupport", "< 5"
+elsif RUBY_VERSION < "2.5"
+  # loofah 2.21 uses Nokogiri::HTML4, which no nokogiri for these Rubies has
+  gem "loofah", "< 2.21", :require => false
 end
 
 # Specify your gem's dependencies in rackstash.gemspec
