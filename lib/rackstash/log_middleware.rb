@@ -13,7 +13,7 @@ module Rackstash
         fields = {
           :method => request.request_method,
           :scheme => request.scheme,
-          :path => (request.fullpath rescue "unknown")
+          :path => (path(env) rescue "unknown")
         }
         begin
           status, headers, result = @app.call(env)
@@ -22,6 +22,17 @@ module Rackstash
           Rackstash.logger.fields.reverse_merge!(fields) if Rackstash.logger.fields
         end
       end
+    end
+
+    private
+
+    # Since Rails 3, the values of config.filter_parameters are hidden
+    def path(env)
+      if defined?(ActionDispatch::Request)
+        request = ActionDispatch::Request.new(env)
+        return request.filtered_path if request.respond_to?(:filtered_path)
+      end
+      Rack::Request.new(env).fullpath
     end
   end
 end
