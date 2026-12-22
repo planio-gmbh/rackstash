@@ -21,6 +21,7 @@ Gem::Specification.new do |gem|
   gem.add_runtime_dependency "activesupport"
   gem.add_runtime_dependency "thor"
 
-  gem.add_development_dependency "minitest"
+  # the tests use expectations on plain objects, which minitest 6 removed
+  gem.add_development_dependency "minitest", "< 6"
   gem.add_development_dependency "rake"
 end
