@@ -21,6 +21,9 @@ module Rackstash
   #  - Hash
   #  - Any object that responds to to_proc and returns a hash
   #
+  # If the object raises an error, the error is returned as the only field.
+  # The request was already handled by then and must not fail because of its
+  # log fields.
   mattr_writer :request_fields
   self.request_fields = HashWithIndifferentAccess.new
   def self.request_fields(controller)
@@ -30,6 +33,8 @@ module Rackstash
       ret = @@request_fields
     end
     HashWithIndifferentAccess.new(ret)
+  rescue => exception
+    HashWithIndifferentAccess.new(:request_fields_error => "#{exception.class.name}: #{exception.message}")
   end
 
   # Custom fields that will be merged with every log object, be it a captured

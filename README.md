@@ -106,6 +106,15 @@ config.rackstash.tags = ['ruby', 'rails2']
 # subsequently returns a Hash. If it is the latter, the proc will be exceuted
 # similar to an after filter in every request of the controller and thus has
 # access to the controller state after the request was handled.
+#
+# This includes controllers inheriting from ActionController::API, which lack
+# some methods of ActionController::Base, e.g. cookies. If you use one of
+# these, check for it first:
+#
+#     :theme => (cookies[:theme] if respond_to?(:cookies, true))
+#
+# If an error is raised here, the request still succeeds, but its log event
+# contains the field request_fields_error instead of the additional fields.
 config.rackstash.request_fields = lambda do |controller|
   {
     :host => request.host,
