@@ -482,6 +482,40 @@ describe Rackstash::BufferedLogger do
       message.must_match(/_TAIL49\z/)
     end
 
+    it "detaches sliced head and tail strings so large source strings can be garbage collected" do
+      begin
+        require 'objspace'
+      rescue LoadError
+        skip "objspace unavailable on this Ruby runtime"
+      end
+      skip "ObjectSpace.memsize_of_all unavailable" unless ObjectSpace.respond_to?(:memsize_of_all)
+
+      Rackstash.max_message_bytesize = 200
+      log_large_lines = lambda do |logger|
+        5.times do |i|
+          logger.info("HEAD#{i}_#{'m' * 500_000}_TAIL#{i}")
+        end
+        nil
+      end
+
+      retained_delta = nil
+      subject.with_buffer do
+        GC.start
+        before_mem = ObjectSpace.memsize_of_all(String)
+        log_large_lines.call(subject)
+        GC.start
+        GC.start
+        retained_delta = ObjectSpace.memsize_of_all(String) - before_mem
+      end
+
+      retained_delta.must_be :<, 250_000
+      message = json["@message"]
+      message.bytesize.must_be :<=, 200
+      message.must_include "... (truncated) ..."
+      message.must_match(/\AHEAD0_/)
+      message.must_match(/_TAIL4\z/)
+    end
+
     it "bounds buffer bytesize across thousands of empty lines" do
       limit = 200
       Rackstash.max_message_bytesize = limit
