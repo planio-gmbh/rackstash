@@ -398,5 +398,206 @@ describe Rackstash::BufferedLogger do
       message.bytesize.must_be :<=, 200
       message.valid_encoding?.must_equal true
     end
+
+    it "does not truncate when limit is negative" do
+      Rackstash.max_message_bytesize = -1
+
+      subject.with_buffer do
+        20.times { |i| subject.info("Log line number #{i}: #{'x' * 40}") }
+      end
+
+      json["@message"].wont_include "... (truncated) ..."
+    end
+
+    it "truncates unbuffered single lines exceeding the limit" do
+      Rackstash.max_message_bytesize = 100
+
+      subject.info("a" * 500 + "z")
+
+      message = json["@message"]
+      message.must_include "... (truncated) ..."
+      message.bytesize.must_be :<=, 100
+      message.must_match(/\Aa+/)
+      message.must_match(/a+z\z/)
+    end
+
+    it "handles invalid UTF-8 and binary byte sequences without raising" do
+      Rackstash.max_message_bytesize = 200
+      invalid_utf8 = "bad utf8 \xFF\xFE #{'x' * 100}".force_encoding(Encoding::UTF_8)
+      binary_str = "binary \xFF\xFE #{'y' * 100}".force_encoding(Encoding::ASCII_8BIT)
+
+      subject.with_buffer do
+        subject.info(invalid_utf8)
+        subject.info(binary_str)
+        subject.info("trailing valid line")
+      end
+
+      message = json["@message"]
+      message.valid_encoding?.must_equal true
+      message.encoding.must_equal Encoding::UTF_8
+      message.bytesize.must_be :<=, 200
+      message.must_include "... (truncated) ..."
+      message.must_match(/trailing valid line\z/)
+    end
+
+    it "bounds buffer bytesize at write time across thousands of lines" do
+      limit = 1_000
+      Rackstash.max_message_bytesize = limit
+      max_observed_bytes = 0
+
+      subject.with_buffer do
+        5_000.times do |i|
+          subject.info("Line #{i}: #{'x' * 200}")
+          buffered = subject.send(:buffer)[:messages].buffered_bytesize
+          max_observed_bytes = buffered if buffered > max_observed_bytes
+        end
+      end
+
+      max_observed_bytes.must_be :<=, (limit * 1.5).to_i
+      message = json["@message"]
+      message.bytesize.must_be :<=, limit
+      message.must_include "... (truncated) ..."
+      message.must_match(/\ALine 0:/)
+      message.must_match(/Line 4999: x+\z/)
+    end
+
+    it "clamps huge single lines at write time without retaining full strings" do
+      limit = 200
+      Rackstash.max_message_bytesize = limit
+      max_observed_bytes = 0
+
+      subject.with_buffer do
+        50.times do |i|
+          subject.info("HEAD#{i}_#{'m' * 20_000}_TAIL#{i}")
+          buffered = subject.send(:buffer)[:messages].buffered_bytesize
+          max_observed_bytes = buffered if buffered > max_observed_bytes
+        end
+      end
+
+      max_observed_bytes.must_be :<=, limit
+      message = json["@message"]
+      message.bytesize.must_be :<=, limit
+      message.must_include "... (truncated) ..."
+      message.must_match(/\AHEAD0_/)
+      message.must_match(/_TAIL49\z/)
+    end
+
+    it "detaches sliced head and tail strings so large source strings can be garbage collected" do
+      begin
+        require 'objspace'
+      rescue LoadError
+        skip "objspace unavailable on this Ruby runtime"
+      end
+      skip "ObjectSpace.memsize_of_all unavailable" unless ObjectSpace.respond_to?(:memsize_of_all)
+
+      Rackstash.max_message_bytesize = 200
+      log_large_lines = lambda do |logger|
+        5.times do |i|
+          logger.info("HEAD#{i}_#{'m' * 500_000}_TAIL#{i}")
+        end
+        nil
+      end
+
+      retained_delta = nil
+      subject.with_buffer do
+        GC.start
+        before_mem = ObjectSpace.memsize_of_all(String)
+        log_large_lines.call(subject)
+        GC.start
+        GC.start
+        retained_delta = ObjectSpace.memsize_of_all(String) - before_mem
+      end
+
+      retained_delta.must_be :<, 250_000
+      message = json["@message"]
+      message.bytesize.must_be :<=, 200
+      message.must_include "... (truncated) ..."
+      message.must_match(/\AHEAD0_/)
+      message.must_match(/_TAIL4\z/)
+    end
+
+    it "bounds buffer bytesize across thousands of empty lines" do
+      limit = 200
+      Rackstash.max_message_bytesize = limit
+      max_observed_bytes = 0
+
+      subject.with_buffer do
+        5_000.times do
+          subject.info("")
+          buffered = subject.send(:buffer)[:messages].buffered_bytesize
+          max_observed_bytes = buffered if buffered > max_observed_bytes
+        end
+      end
+
+      max_observed_bytes.must_be :<=, limit
+      message = json["@message"]
+      message.bytesize.must_be :<=, limit
+      message.must_include "... (truncated) ..."
+    end
+
+    it "bounds buffer bytesize when limit is at or below truncation marker size" do
+      Rackstash.max_message_bytesize = 5
+      max_observed_bytes = 0
+
+      subject.with_buffer do
+        subject.info("abc")
+        subject.info("🎉")
+        1_000.times do
+          subject.info("z")
+          buffered = subject.send(:buffer)[:messages].buffered_bytesize
+          max_observed_bytes = buffered if buffered > max_observed_bytes
+        end
+      end
+
+      max_observed_bytes.must_be :<=, 5
+      json["@message"].must_equal "abc\n"
+      json["@message"].valid_encoding?.must_equal true
+    end
+
+    it "matches full-message head/tail truncation across edge cases" do
+      marker = Rackstash::BufferedLogger::TRUNCATION_MARKER
+      reference_truncate = lambda do |lines, limit|
+        full = lines.join("\n")
+        if full.bytesize <= limit
+          full
+        elsif limit <= marker.bytesize
+          pos = limit
+          pos -= 1 while pos > 0 && (full.getbyte(pos) & 0xC0) == 0x80
+          full.byteslice(0, pos)
+        else
+          usable = limit - marker.bytesize
+          hpos = usable / 2
+          hpos -= 1 while hpos > 0 && (full.getbyte(hpos) & 0xC0) == 0x80
+          tpos = full.bytesize - (usable / 2)
+          tpos += 1 while tpos < full.bytesize && (full.getbyte(tpos) & 0xC0) == 0x80
+          full.byteslice(0, hpos) + marker + full.byteslice(tpos, full.bytesize - tpos)
+        end
+      end
+
+      samples = [
+        ["", "foo", "bar", "x" * 100],
+        ["abc", "🎉🎉🎉", "def", "日本語" * 10, "end"],
+        ["a" * 30, "b" * 30, "c" * 30, "d" * 30],
+        ["short", "x" * 300, "y" * 300, "tiny"],
+        ["🎉", "a", "b", "🎉", "c"],
+        ["", "", "", "hello", "", "world", ""]
+      ]
+      limits = [1, 3, 5, 10, marker.bytesize, marker.bytesize + 1, marker.bytesize + 2, 31, 40, 77, 120]
+
+      samples.each do |lines|
+        limits.each do |limit|
+          Rackstash.max_message_bytesize = limit
+          subject.with_buffer do
+            lines.each { |line| subject.info(line) }
+          end
+
+          expected = reference_truncate.call(lines, limit)
+          actual = json["@message"]
+          actual.must_equal expected
+          actual.bytesize.must_be :<=, limit
+          actual.valid_encoding?.must_equal true
+        end
+      end
+    end
   end
 end
