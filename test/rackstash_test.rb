@@ -100,5 +100,14 @@ describe Rackstash do
 
       # TODO: fake a real request and ensure that the field gets set in the log output
     end
+
+    it "contain only the error if the proc raises one" do
+      Rackstash.request_fields = proc do |controller|
+        raise ArgumentError, "Something is wrong"
+      end
+
+      Rackstash.request_fields(controller).must_be_instance_of HashWithIndifferentAccess
+      Rackstash.request_fields(controller).must_equal({"request_fields_error" => "ArgumentError: Something is wrong"})
+    end
   end
 end
