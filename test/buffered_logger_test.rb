@@ -149,6 +149,46 @@ describe Rackstash::BufferedLogger do
       json["@message"].must_equal "   [INFO] Hello"
     end
 
+    # Web servers like unicorn pass the request path and headers as binary
+    # strings, which json 3 refuses to serialize.
+    it "logs binary strings in fields and tags as UTF-8" do
+      skip "strings have no encoding in Ruby 1.8" unless ''.respond_to?(:encoding)
+
+      proc do
+        subject.with_buffer do
+          subject.fields[:path] = "/abc\xE2\x80\x99".dup.force_encoding('BINARY')
+          subject.tags << "M\xC3\xBCller".dup.force_encoding('BINARY')
+          subject.info("Hello")
+        end
+      end.must_be_silent
+
+      json["@fields"]["path"].must_equal "/abc\u2019"
+      json["@tags"].must_include "M\u00FCller"
+    end
+
+    it "replaces invalid bytes in fields" do
+      skip "strings have no encoding in Ruby 1.8" unless ''.respond_to?(:encoding)
+
+      subject.with_buffer do
+        subject.fields[:user_agent] = "Agent\xFF".dup.force_encoding('BINARY')
+        subject.info("Hello")
+      end
+
+      json["@fields"]["user_agent"].must_equal "Agent\uFFFD"
+    end
+
+    it "does not keep the buffer when writing the log line fails" do
+      def base_logger.info(*args)
+        raise IOError, "disk full"
+      end
+
+      proc do
+        subject.with_buffer { subject.info("Hello") }
+      end.must_raise(IOError)
+
+      subject.buffering?.must_equal false
+    end
+
     it "captures exceptions" do
       exception = Class.new(StandardError) do
         def self.name
@@ -166,7 +206,8 @@ describe Rackstash::BufferedLogger do
       json["@fields"]["error"].must_equal "SomethingWrongError"
       json["@fields"]["error_message"].must_equal "Something is wrong"
       json["@fields"]["error_backtrace"].must_match(/\A#{__FILE__}:\d+/)
-      json["@fields"]["error_backtrace"].must_match(/^#{File.expand_path("../../lib/rackstash/buffered_logger.rb", __FILE__)}:\d+:in `with_buffer'$/)
+      # Ruby 3.4 quotes 'Class#method' where older Rubies wrote `method'
+      json["@fields"]["error_backtrace"].must_match(/^#{File.expand_path("../../lib/rackstash/buffered_logger.rb", __FILE__)}:\d+:in [`'](Rackstash::BufferedLogger#)?with_buffer'$/)
     end
 
     it "doesn't log anything when using do_not_log!" do
