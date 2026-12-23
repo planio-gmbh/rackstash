@@ -26,6 +26,180 @@ module Rackstash
       end
     end
 
+    TRUNCATION_MARKER = "\n\n... (truncated) ...\n\n".freeze
+
+    # Bounds buffered log lines in memory at write time while preserving the
+    # head and sliding tail of the message up to +max_bytesize+.
+    class MessageBuffer
+      def initialize(max_bytesize)
+        @max_bytesize = max_bytesize && max_bytesize > 0 ? max_bytesize : nil
+        @lines = []
+        @bytesize = 0
+        @truncated = false
+        @head_only = false
+        @head_limit = 0
+        @tail_limit = 0
+        @head = nil
+        @tail_lines = nil
+        @tail_bytes = 0
+
+        if @max_bytesize
+          if @max_bytesize <= TRUNCATION_MARKER.bytesize
+            @head_only = true
+            @head_limit = @max_bytesize
+          else
+            usable = @max_bytesize - TRUNCATION_MARKER.bytesize
+            @head_limit = usable / 2
+            @tail_limit = usable / 2
+          end
+        end
+      end
+
+      def <<(line)
+        unless @max_bytesize
+          @lines << line
+          return self
+        end
+
+        if @truncated
+          append_tail(line) unless @head_only
+          return self
+        end
+
+        added_bytes = @lines.empty? ? line.bytesize : line.bytesize + 1
+        if @bytesize + added_bytes <= @max_bytesize
+          @lines << line
+          @bytesize += added_bytes
+        else
+          transition_to_truncated(line)
+        end
+
+        self
+      end
+
+      def to_s
+        return @lines.join("\n") unless @truncated
+        return @head if @head_only
+
+        tail = @tail_lines.empty? ? "" : keep_tail_bytes(@tail_lines.join("\n"), @tail_limit)
+        @head + TRUNCATION_MARKER + tail
+      end
+
+      def buffered_bytesize
+        if @truncated
+          @head.bytesize + @tail_bytes
+        elsif @max_bytesize
+          @bytesize
+        else
+          @lines.empty? ? 0 : @lines.inject(0) { |sum, l| sum + l.bytesize } + (@lines.size - 1)
+        end
+      end
+
+      def truncated?
+        @truncated
+      end
+
+    private
+
+      def transition_to_truncated(line)
+        @truncated = true
+        old_lines = @lines
+        @lines = nil
+        @bytesize = 0
+
+        @head = build_head(old_lines, line)
+        @tail_lines = []
+        @tail_bytes = 0
+
+        return if @head_only || @tail_limit <= 0
+
+        if line.bytesize >= @tail_limit
+          append_tail(line)
+        else
+          old_lines.each { |old_line| append_tail(old_line) }
+          append_tail(line)
+        end
+      end
+
+      def build_head(old_lines, new_line)
+        return "" if @head_limit <= 0
+
+        head = String.new(:capacity => @head_limit, :encoding => Encoding::UTF_8)
+        remaining = @head_limit
+        first = true
+
+        old_lines.each do |l|
+          if first
+            first = false
+          else
+            break if remaining == 0
+            head << "\n"
+            remaining -= 1
+          end
+
+          if l.bytesize <= remaining
+            head << l
+            remaining -= l.bytesize
+          else
+            head << keep_head_bytes(l, remaining)
+            return head
+          end
+        end
+
+        unless first
+          return head if remaining == 0
+          head << "\n"
+          remaining -= 1
+        end
+
+        head << keep_head_bytes(new_line, remaining) if remaining > 0
+        head
+      end
+
+      def append_tail(line)
+        return if @tail_limit <= 0
+
+        if line.bytesize >= @tail_limit
+          clamped = keep_tail_bytes(line, @tail_limit)
+          @tail_lines = [clamped]
+          @tail_bytes = clamped.bytesize
+          return
+        end
+
+        @tail_bytes += @tail_lines.empty? ? line.bytesize : line.bytesize + 1
+        @tail_lines << line
+
+        while @tail_lines.size > 1 && (@tail_bytes - (@tail_lines[0].bytesize + 1)) >= @tail_limit
+          dropped = @tail_lines.shift
+          @tail_bytes -= (dropped.bytesize + 1)
+        end
+      end
+
+      def keep_head_bytes(str, max)
+        return str if str.bytesize <= max
+        pos = max
+        pos -= 1 while pos > 0 && utf8_continuation_byte?(str.getbyte(pos))
+        copy_byteslice(str, 0, pos)
+      end
+
+      def keep_tail_bytes(str, max)
+        return str if str.bytesize <= max
+        pos = str.bytesize - max
+        pos += 1 while pos < str.bytesize && utf8_continuation_byte?(str.getbyte(pos))
+        copy_byteslice(str, pos, str.bytesize - pos)
+      end
+
+      def copy_byteslice(str, start, length)
+        slice = str.byteslice(start, length)
+        return "" if slice.nil? || slice.empty?
+        String.new(:capacity => slice.bytesize, :encoding => slice.encoding) << slice
+      end
+
+      def utf8_continuation_byte?(byte)
+        byte && (byte & 0xC0) == 0x80
+      end
+    end
+
     def initialize(logger)
       @logger = logger
       @logger.formatter = SimpleFormatter.new if @logger.respond_to?(:formatter=)
@@ -59,12 +233,14 @@ module Rackstash
         end
       end
 
-      line = {:severity => severity, :message => message}
+      formatted = format_log_line(severity, message)
       if buffering?
-        buffer[:messages] << line
+        buffer[:messages] << formatted
         message
       else
-        json = logstash_event([line])
+        buf = MessageBuffer.new(max_message_bytesize)
+        buf << formatted
+        json = logstash_event(buf)
         logger.add(severity, json)
       end
     end
@@ -140,7 +316,7 @@ module Rackstash
 
     def push_buffer
       child_buffer = {
-        :messages => [],
+        :messages => MessageBuffer.new(max_message_bytesize),
         :fields => default_fields,
         :tags => [],
         :do_not_log => false
@@ -244,51 +420,33 @@ module Rackstash
       end
     end
 
-    TRUNCATION_MARKER = "\n\n... (truncated) ...\n\n".freeze
+    def max_message_bytesize
+      Rackstash.respond_to?(:max_message_bytesize) ? Rackstash.max_message_bytesize : nil
+    end
 
-    def format_log_line(line)
-      msg = line[:message].to_s.gsub(/[\n\r]/, "\n")
+    def format_log_line(severity, message)
+      msg = message.to_s
+      if msg.respond_to?(:encode)
+        msg = msg.encode(Encoding::UTF_8, :invalid => :replace, :undef => :replace)
+        msg = msg.scrub unless msg.valid_encoding?
+      end
+      msg = msg.gsub(/[\n\r]/, "\n")
       msg = msg.sub(/\A\n+/, '').sub(/\n\z/, '')
       # Lines below WARN have no severity tag. Every buffered record is written
       # at Rackstash.log_level, so the tag is how a reader finds the warning
       # and error lines in a record.
-      msg = "[#{Severities[line[:severity]]}] #{msg}" if line[:severity] >= WARN
-      msg.encode!(Encoding::UTF_8, :invalid => :replace, :undef => :replace) if msg.respond_to?(:encode!)
+      msg = "[#{Severities[severity]}] #{msg}" if severity >= WARN
       msg
     end
 
     def normalized_message(logs=[])
-      message = logs.map { |log| format_log_line(log) }.join("\n")
+      return logs.to_s if logs.is_a?(MessageBuffer)
 
-      max_bytesize = Rackstash.max_message_bytesize
-      return message unless max_bytesize && max_bytesize > 0 && message.bytesize > max_bytesize
-
-      if max_bytesize <= TRUNCATION_MARKER.bytesize
-        return keep_head_bytes(message, max_bytesize)
+      buf = MessageBuffer.new(max_message_bytesize)
+      logs.each do |log|
+        buf << format_log_line(log[:severity] || UNKNOWN, log[:message])
       end
-
-      usable = max_bytesize - TRUNCATION_MARKER.bytesize
-      head = keep_head_bytes(message, usable / 2)
-      tail = keep_tail_bytes(message, usable / 2)
-      head + TRUNCATION_MARKER + tail
-    end
-
-    def keep_head_bytes(str, max)
-      return str if str.bytesize <= max
-      pos = max
-      pos -= 1 while pos > 0 && utf8_continuation_byte?(str.getbyte(pos))
-      str.byteslice(0, pos)
-    end
-
-    def keep_tail_bytes(str, max)
-      return str if str.bytesize <= max
-      pos = str.bytesize - max
-      pos += 1 while pos < str.bytesize && utf8_continuation_byte?(str.getbyte(pos))
-      str.byteslice(pos, str.bytesize - pos)
-    end
-
-    def utf8_continuation_byte?(byte)
-      byte && (byte & 0xC0) == 0x80
+      buf.to_s
     end
 
     def logstash_event(logs=[], fields=default_fields, tags=[])
