@@ -1,9 +1,8 @@
 require 'test_helper'
 require 'rackstash'
 
-require 'action_controller' if Rackstash.framework == "rails3"
-
-if Rackstash.framework == "rails3" && defined?(ActionController::API)
+if Rackstash.framework == "rails3"
+  require 'action_controller'
   require 'active_support/notifications'
 
   describe "Rackstash.setup with Rails" do
@@ -45,16 +44,18 @@ if Rackstash.framework == "rails3" && defined?(ActionController::API)
       Rails.logger = @original_rails_logger
     end
 
-    it "adds the request fields to the payload of API controllers" do
-      payload = payload_of_request_to(controller_class(ActionController::API))
-
-      _(payload[:rackstash_request_fields]).must_equal("host" => "api.example.com")
-    end
-
     it "adds the request fields to the payload of Base controllers" do
       payload = payload_of_request_to(controller_class(ActionController::Base))
 
       _(payload[:rackstash_request_fields]).must_equal("host" => "api.example.com")
+    end
+
+    if defined?(ActionController::API)
+      it "adds the request fields to the payload of API controllers" do
+        payload = payload_of_request_to(controller_class(ActionController::API))
+
+        _(payload[:rackstash_request_fields]).must_equal("host" => "api.example.com")
+      end
     end
   end
 end
