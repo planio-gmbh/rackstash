@@ -30,14 +30,26 @@ module Rackstash
       @logger = logger
       @logger.formatter = SimpleFormatter.new if @logger.respond_to?(:formatter=)
       @buffer = {}
+      @broadcasts = []
 
       @source_is_customized = false
     end
 
     attr_accessor :formatter
     attr_reader :logger
-    def_delegators :@logger, :level, :level=
+    def_delegators :@logger, :level
     def_delegators :@logger, :progname, :progname=
+
+    def level=(level)
+      @logger.level = level
+      @broadcasts.each { |broadcast| broadcast.level = level }
+    end
+
+    # Passes all messages on to the given loggers, too. The console of Rails 7.1
+    # and later uses this to show the log in the terminal.
+    def broadcast_to(*loggers)
+      @broadcasts.concat(loggers)
+    end
 
     def add(severity, message=nil, progname=nil)
       severity ||= UNKNOWN
@@ -51,6 +63,8 @@ module Rackstash
           message = progname
         end
       end
+
+      @broadcasts.each { |broadcast| broadcast.add(severity, message) }
 
       line = {:severity => severity, :message => message}
       if buffering?

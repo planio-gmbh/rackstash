@@ -49,6 +49,43 @@ describe Rackstash::BufferedLogger do
     end
   end
 
+  # The Rails console does this to show the log in the terminal
+  describe "when broadcasting to another logger" do
+    let(:console_output){ StringIO.new }
+    let(:console) do
+      Logger.new(console_output).tap do |logger|
+        logger.level = Logger::INFO
+        logger.formatter = Rackstash::BufferedLogger::SimpleFormatter.new
+      end
+    end
+
+    before do
+      subject.level = Logger::INFO
+      subject.broadcast_to(console)
+    end
+
+    it "passes on the plain messages" do
+      subject.info "Hello World"
+      subject.warn { "Hello Block" }
+      console_output.string.must_equal "Hello World\nHello Block\n"
+      json["@message"].must_equal "   [WARN] Hello Block"
+    end
+
+    it "passes on buffered messages immediately" do
+      subject.with_buffer do
+        subject.info "Hello World"
+        console_output.string.must_equal "Hello World\n"
+      end
+    end
+
+    it "passes on a new level" do
+      subject.debug "hidden"
+      subject.level = Logger::DEBUG
+      subject.debug "shown"
+      console_output.string.must_equal "shown\n"
+    end
+  end
+
   describe "when logging unbuffered" do
     it "supports adding log messages" do
       subject.add nil, "log_empty"
