@@ -9,11 +9,12 @@ module Rackstash
 
     def call(env)
       Rackstash.with_log_buffer do
-        request = Rack::Request.new(env)
+        request = request_for(env)
         fields = {
-          :method => request.request_method,
+          # ActionDispatch::Request#request_method raises on unknown methods
+          :method => env["REQUEST_METHOD"],
           :scheme => request.scheme,
-          :path => (path(env) rescue "unknown")
+          :path => path(request)
         }
         begin
           status, headers, result = @app.call(env)
@@ -26,13 +27,23 @@ module Rackstash
 
     private
 
-    # Since Rails 3, the values of config.filter_parameters are hidden
-    def path(env)
+    def request_for(env)
       if defined?(ActionDispatch::Request)
-        request = ActionDispatch::Request.new(env)
-        return request.filtered_path if request.respond_to?(:filtered_path)
+        ActionDispatch::Request.new(env)
+      else
+        Rack::Request.new(env)
       end
-      Rack::Request.new(env).fullpath
+    end
+
+    # Since Rails 3, the values of config.filter_parameters are hidden
+    def path(request)
+      if request.respond_to?(:filtered_path)
+        request.filtered_path
+      else
+        request.fullpath
+      end
+    rescue
+      "unknown"
     end
   end
 end

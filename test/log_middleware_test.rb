@@ -32,6 +32,14 @@ if defined?(Rack::Request)
       json["@fields"]["status"].must_equal 200
     end
 
+    it "logs request methods unknown to Rails" do
+      request("/home", :method => "FOO")
+
+      json["@fields"]["method"].must_equal "FOO"
+      json["@fields"]["path"].must_equal "/home"
+      json["@fields"]["status"].must_equal 200
+    end
+
     if Rackstash.framework == "rails3"
       # Rails passes config.filter_parameters in this variable
       it "hides the values of filtered parameters in the path" do
